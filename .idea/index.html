@@ -1,0 +1,402 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <title>Batalha Naval</title>
+    <link rel="icon" href="https://cdn.jsdelivr.net/npm/twemoji@14.0.2/assets/svg/1f6a2.svg" type="image/svg+xml">
+    <style>
+        *{box-sizing:border-box;margin:0;padding:0}
+        body{font-family:Arial,sans-serif;display:flex;flex-direction:column;align-items:center;padding:1rem;background:#eef2f7;color:#111;transition:background 0.3s,color 0.3s}
+        body.dark{background:#1a1a2e;color:#eee}
+        h2{margin-bottom:10px;font-size:20px}
+        #topbar{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;align-items:center;margin-bottom:10px}
+        input{padding:6px 10px;border-radius:6px;border:1px solid #ccc;font-size:13px;background:#fff;color:#111}
+        button{padding:6px 14px;border-radius:6px;border:1px solid #bbb;background:#fff;color:#111;cursor:pointer;font-size:13px}
+        body.dark input{background:#2a2a3e;color:#eee;border-color:#555}
+        body.dark button{background:#2a2a3e;color:#eee;border-color:#555}
+        #stats{display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap;justify-content:center}
+        .stat{background:#dde3ed;border-radius:6px;padding:5px 12px;font-size:13px;color:#333}
+        body.dark .stat{background:#2a2a3e;color:#ccc}
+        .stat b{color:#111}
+        body.dark .stat b{color:#fff}
+        #wrap{position:relative;width:480px;height:480px}
+        svg#grid{position:absolute;inset:0;width:480px;height:480px}
+        canvas#shots{position:absolute;inset:0;width:480px;height:480px}
+        svg#ships{position:absolute;inset:0;width:480px;height:480px;pointer-events:none}
+        canvas#clickLayer{position:absolute;inset:0;width:480px;height:480px;cursor:crosshair;opacity:0}
+        #info{margin-top:8px;font-size:13px;color:#555;text-align:center;min-height:18px}
+        body.dark #info{color:#aaa}
+        #overlay{position:absolute;inset:0;display:none;background:rgba(0,0,0,0.65);align-items:center;justify-content:center;flex-direction:column;gap:12px;border-radius:8px;color:#fff;font-size:22px;font-weight:600;text-align:center;padding:1rem}
+        #overlay button{font-size:14px;padding:8px 22px;border:none;border-radius:6px;background:#fff;color:#111;cursor:pointer;font-weight:600;margin-top:4px}
+    </style>
+</head>
+<body>
+<h2>⚓ Batalha Naval</h2>
+<div id="topbar">
+    <input id="nome" placeholder="Seu nome" value="Jogador">
+    <button onclick="iniciar()">Iniciar / Reiniciar</button>
+    <button id="themebtn" onclick="toggleTheme()">Tema escuro</button>
+    <button id="soundbtn" onclick="toggleSound()">🔇 Som: ON</button>
+</div>
+<div id="stats">
+    <div class="stat">Vidas: <b id="vida">5</b></div>
+    <div class="stat">Acertos: <b id="acertos">0</b></div>
+    <div class="stat">Navios: <b id="navrest">2/2</b></div>
+</div>
+<div id="wrap">
+    <svg id="grid" xmlns="http://www.w3.org/2000/svg"></svg>
+    <canvas id="shots" width="480" height="480"></canvas>
+    <svg id="ships" xmlns="http://www.w3.org/2000/svg"></svg>
+    <canvas id="clickLayer" width="480" height="480"></canvas>
+    <div id="overlay">
+        <div id="ovmsg"></div>
+        <button onclick="iniciar()">Jogar novamente</button>
+    </div>
+</div>
+<div id="info">Clique no grid para atirar!</div>
+
+<script>
+    const SZ=480, RNG=10, ST=SZ/(RNG*2);
+    const shotsCv=document.getElementById("shots");
+    const ctx=shotsCv.getContext("2d");
+    const clickCv=document.getElementById("clickLayer");
+    const gridSvg=document.getElementById("grid");
+    const shipSvg=document.getElementById("ships");
+
+    let dark=false, soundOn=true;
+    let vida=5, acertos=0, tiros=[], gameOver=false, navios=[];
+
+    // ─── AUDIO ───────────────────────────────────────────────
+    let audioCtx=null;
+    function getAudio(){
+        if(!audioCtx) audioCtx=new(window.AudioContext||window.webkitAudioContext)();
+        if(audioCtx.state==="suspended") audioCtx.resume();
+        return audioCtx;
+    }
+
+    function playTone(freq,type,duration,vol=0.18){
+        if(!soundOn) return;
+        try{
+            const ac=getAudio();
+            const o=ac.createOscillator();
+            const g=ac.createGain();
+            o.type=type;
+            o.frequency.setValueAtTime(freq,ac.currentTime);
+            g.gain.setValueAtTime(vol,ac.currentTime);
+            g.gain.exponentialRampToValueAtTime(0.001,ac.currentTime+duration);
+            o.connect(g); g.connect(ac.destination);
+            o.start(ac.currentTime);
+            o.stop(ac.currentTime+duration);
+        }catch(e){}
+    }
+
+    function playNoise(duration,vol=0.3){
+        if(!soundOn) return;
+        try{
+            const ac=getAudio();
+            const buf=ac.createBuffer(1,ac.sampleRate*duration,ac.sampleRate);
+            const d=buf.getChannelData(0);
+            for(let i=0;i<d.length;i++) d[i]=(Math.random()*2-1);
+            const src=ac.createBufferSource();
+            src.buffer=buf;
+            const g=ac.createGain();
+            g.gain.setValueAtTime(vol,ac.currentTime);
+            g.gain.exponentialRampToValueAtTime(0.001,ac.currentTime+duration);
+            const filter=ac.createBiquadFilter();
+            filter.type="lowpass";
+            filter.frequency.value=800;
+            src.connect(filter); filter.connect(g); g.connect(ac.destination);
+            src.start(); src.stop(ac.currentTime+duration);
+        }catch(e){}
+    }
+
+    function soundShot(){
+        // tiro saindo: whistle descendente
+        try{
+            const ac=getAudio();
+            const o=ac.createOscillator();
+            const g=ac.createGain();
+            o.type="sawtooth";
+            o.frequency.setValueAtTime(900,ac.currentTime);
+            o.frequency.exponentialRampToValueAtTime(200,ac.currentTime+0.25);
+            g.gain.setValueAtTime(0.12,ac.currentTime);
+            g.gain.exponentialRampToValueAtTime(0.001,ac.currentTime+0.25);
+            o.connect(g); g.connect(ac.destination);
+            o.start(); o.stop(ac.currentTime+0.25);
+        }catch(e){}
+    }
+
+    function soundHit(){
+        // explosão: ruído grave + boom
+        playNoise(0.5,0.4);
+        setTimeout(()=>playTone(80,"sine",0.6,0.25),60);
+        setTimeout(()=>playTone(60,"sine",0.4,0.15),180);
+    }
+
+    function soundMiss(){
+        // splash: ruído curto agudo caindo
+        playNoise(0.18,0.15);
+        playTone(300,"sine",0.2,0.08);
+    }
+
+    function soundSunk(){
+        // navio afundando: série de booms
+        playNoise(0.7,0.5);
+        setTimeout(()=>playTone(70,"sine",0.8,0.3),50);
+        setTimeout(()=>playTone(55,"sine",0.6,0.25),200);
+        setTimeout(()=>playTone(45,"sine",0.5,0.2),400);
+    }
+
+    function soundVictory(){
+        const notes=[523,659,784,1047];
+        notes.forEach((n,i)=>setTimeout(()=>playTone(n,"sine",0.35,0.2),i*160));
+    }
+
+    function soundDefeat(){
+        const notes=[300,250,200,150];
+        notes.forEach((n,i)=>setTimeout(()=>playTone(n,"sawtooth",0.3,0.15),i*180));
+    }
+
+    function soundDuplicate(){
+        playTone(440,"sine",0.08,0.1);
+        setTimeout(()=>playTone(440,"sine",0.08,0.1),100);
+    }
+
+    // ─── NAVIOS ALEATÓRIOS ───────────────────────────────────
+    const TAMANHOS=[{id:"A",w:4,h:2},{id:"B",w:2,h:2}];
+
+    function randInt(a,b){return Math.floor(Math.random()*(b-a+1))+a;}
+
+    function gerarNavios(){
+        const lista=[];
+        for(let t of TAMANHOS){
+            let ok=false,n,tries=0;
+            while(!ok&&tries<300){
+                tries++;
+                let xMin=randInt(-RNG,RNG-t.w);
+                let yMin=randInt(-RNG,RNG-t.h);
+                let xMax=xMin+t.w, yMax=yMin+t.h;
+                let col=lista.some(m=>xMin-1<=m.xMax&&xMax+1>=m.xMin&&yMin-1<=m.yMax&&yMax+1>=m.yMin);
+                if(!col){n={id:t.id,xMin,xMax,yMin,yMax,afundado:false,revelado:false};ok=true;}
+            }
+            lista.push(n);
+        }
+        return lista;
+    }
+
+    // ─── CORES ───────────────────────────────────────────────
+    function gc(){
+        return dark
+            ?{bg:"#1a1a2e",gl:"rgba(255,255,255,0.13)",ax:"rgba(255,255,255,0.45)",lb:"rgba(255,255,255,0.65)",hit:"#4ade80",miss:"#f87171"}
+            :{bg:"#eef2f7",gl:"rgba(0,0,50,0.1)",ax:"rgba(0,0,80,0.35)",lb:"rgba(0,0,80,0.5)",hit:"#16a34a",miss:"#dc2626"};
+    }
+
+    function toC(x,y){return{cx:SZ/2+x*ST,cy:SZ/2-y*ST};}
+
+    // ─── DESENHO DO NAVIO (SVG) ──────────────────────────────
+    function shipPath(rx,ry,rw,rh,afundado){
+        const steel= afundado?(dark?"#7f1d1d":"#991b1b"):(dark?"#94a3b8":"#475569");
+        const deck = afundado?(dark?"#991b1b":"#b91c1c"):(dark?"#cbd5e1":"#64748b");
+        const tower= afundado?(dark?"#7f1d1d":"#7f1d1d"):(dark?"#64748b":"#334155");
+        const gun  = afundado?"#6b7280":(dark?"#94a3b8":"#1e293b");
+        const wake = dark?"rgba(96,165,250,0.15)":"rgba(37,99,235,0.08)";
+        let h="";
+        // casco
+        h+=`<polygon points="${rx+rw*0.02},${ry+rh} ${rx+rw*0.92},${ry+rh*0.45} ${rx+rw*0.97},${ry+rh*0.68} ${rx+rw*0.92},${ry+rh}" fill="${steel}" stroke="${dark?"#334155":"#94a3b8"}" stroke-width="0.8"/>`;
+        // convés
+        h+=`<rect x="${rx+rw*0.04}" y="${ry+rh*0.3}" width="${rw*0.88}" height="${rh*0.2}" fill="${deck}" rx="2" stroke="${dark?"#475569":"#94a3b8"}" stroke-width="0.5"/>`;
+        // superestrutura
+        let tX=rx+rw*0.25,tW=rw*0.38,tY=ry+rh*0.1,tH=rh*0.22;
+        h+=`<rect x="${tX}" y="${tY}" width="${tW}" height="${tH}" fill="${tower}" rx="2"/>`;
+        // torre pequena proa
+        h+=`<rect x="${rx+rw*0.65}" y="${ry+rh*0.18}" width="${rw*0.15}" height="${rh*0.14}" fill="${tower}" rx="1"/>`;
+        // mastro
+        h+=`<line x1="${tX+tW*0.5}" y1="${tY}" x2="${tX+tW*0.5}" y2="${ry+rh*0.02}" stroke="${gun}" stroke-width="1"/>`;
+        h+=`<circle cx="${tX+tW*0.5}" cy="${ry+rh*0.02}" r="1.5" fill="${gun}"/>`;
+        // canhões
+        for(let gi=0;gi<2;gi++){
+            let gx=rx+rw*(0.55+gi*0.14),gy=ry+rh*0.28;
+            h+=`<rect x="${gx}" y="${gy}" width="${rw*0.1}" height="${rh*0.05}" fill="${gun}" rx="1"/>`;
+        }
+        h+=`<rect x="${rx+rw*0.76}" y="${ry+rh*0.22}" width="${rw*0.15}" height="${rh*0.05}" fill="${gun}" rx="1"/>`;
+        // janelas
+        for(let wi=0;wi<3;wi++){
+            h+=`<circle cx="${tX+tW*0.2+wi*tW*0.25}" cy="${tY+tH*0.55}" r="${Math.min(rw,rh)*0.025}" fill="${dark?"#1e293b":"#e2e8f0"}"/>`;
+        }
+        // sombra água
+        h+=`<rect x="${rx+rw*0.02}" y="${ry+rh*0.85}" width="${rw*0.9}" height="${rh*0.08}" fill="${wake}" rx="2"/>`;
+        // X afundado
+        if(afundado){
+            let mx=rx+rw/2,my=ry+rh/2,s=Math.min(rw,rh)*0.28;
+            h+=`<line x1="${mx-s}" y1="${my-s}" x2="${mx+s}" y2="${my+s}" stroke="#ef4444" stroke-width="2.5" opacity="0.8"/>`;
+            h+=`<line x1="${mx+s}" y1="${my-s}" x2="${mx-s}" y2="${my+s}" stroke="#ef4444" stroke-width="2.5" opacity="0.8"/>`;
+        }
+        return h;
+    }
+
+    // ─── RENDER ──────────────────────────────────────────────
+    function buildGrid(){
+        const c=gc();
+        let h=`<rect width="480" height="480" fill="${c.bg}" rx="8"/>`;
+        for(let i=0;i<=RNG*2;i++){
+            let p=i*ST;
+            h+=`<line x1="${p}" y1="0" x2="${p}" y2="480" stroke="${c.gl}" stroke-width="0.8"/>`;
+            h+=`<line x1="0" y1="${p}" x2="480" y2="${p}" stroke="${c.gl}" stroke-width="0.8"/>`;
+        }
+        h+=`<line x1="${SZ/2}" y1="0" x2="${SZ/2}" y2="480" stroke="${c.ax}" stroke-width="1.8"/>`;
+        h+=`<line x1="0" y1="${SZ/2}" x2="480" y2="${SZ/2}" stroke="${c.ax}" stroke-width="1.8"/>`;
+        for(let i=-RNG;i<=RNG;i++){
+            if(i===0)continue;
+            let px=SZ/2+i*ST,py=SZ/2-i*ST;
+            h+=`<text x="${px}" y="${SZ/2+13}" text-anchor="middle" font-size="9" fill="${c.lb}" font-family="Arial">${i}</text>`;
+            h+=`<text x="${SZ/2-4}" y="${py+4}" text-anchor="end" font-size="9" fill="${c.lb}" font-family="Arial">${i}</text>`;
+        }
+        h+=`<text x="${SZ/2-4}" y="${SZ/2+13}" text-anchor="end" font-size="9" fill="${c.lb}" font-family="Arial">0</text>`;
+        gridSvg.innerHTML=h;
+    }
+
+    function buildShips(){
+        let h="";
+        navios.forEach(n=>{
+            if(!n.revelado&&!n.afundado)return;
+            let p1=toC(n.xMin,n.yMin),p2=toC(n.xMax,n.yMax);
+            let rx=Math.min(p1.cx,p2.cx),ry=Math.min(p1.cy,p2.cy);
+            let rw=Math.abs(p2.cx-p1.cx),rh=Math.abs(p1.cy-p2.cy);
+            rx+=2;ry+=2;rw-=4;rh-=4;
+            h+=`<g>${shipPath(rx,ry,rw,rh,n.afundado)}</g>`;
+        });
+        shipSvg.innerHTML=h;
+    }
+
+    function drawShots(){
+        const c=gc();
+        ctx.clearRect(0,0,SZ,SZ);
+        tiros.forEach(t=>{
+            let p=toC(t.x,t.y);
+            ctx.beginPath();
+            ctx.arc(p.cx,p.cy,8,0,Math.PI*2);
+            ctx.fillStyle=t.hit?"rgba(74,222,128,0.2)":"rgba(248,113,113,0.2)";
+            ctx.fill();
+            ctx.beginPath();
+            ctx.arc(p.cx,p.cy,4.5,0,Math.PI*2);
+            ctx.fillStyle=t.hit?c.hit:c.miss;
+            ctx.fill();
+            ctx.strokeStyle=dark?"rgba(255,255,255,0.25)":"rgba(0,0,0,0.15)";
+            ctx.lineWidth=0.8; ctx.stroke();
+        });
+    }
+
+    function render(){buildGrid();buildShips();drawShots();}
+
+    // ─── TEMA / SOM ───────────────────────────────────────────
+    function toggleTheme(){
+        dark=!dark;
+        document.body.classList.toggle("dark",dark);
+        document.getElementById("themebtn").textContent=dark?"Tema claro":"Tema escuro";
+        render();
+    }
+
+    function toggleSound(){
+        soundOn=!soundOn;
+        document.getElementById("soundbtn").textContent=(soundOn?"🔇 Som: ON":"🔈 Som: OFF");
+        if(soundOn) getAudio();
+    }
+
+    // ─── OVERLAY ─────────────────────────────────────────────
+    function showOverlay(txt){
+        document.getElementById("ovmsg").textContent=txt;
+        document.getElementById("overlay").style.display="flex";
+    }
+
+    // ─── LÓGICA ──────────────────────────────────────────────
+    function calcHits(n){
+        return tiros.filter(t=>t.hit&&t.x>=n.xMin&&t.x<=n.xMax&&t.y>=n.yMin&&t.y<=n.yMax).length;
+    }
+
+    function dist(x1,y1,x2,y2){return Math.sqrt((x2-x1)**2+(y2-y1)**2);}
+
+    function iniciar(){
+        vida=5;acertos=0;tiros=[];gameOver=false;
+        navios=gerarNavios();
+        document.getElementById("vida").textContent=vida;
+        document.getElementById("acertos").textContent=acertos;
+        document.getElementById("navrest").textContent="2/2";
+        document.getElementById("overlay").style.display="none";
+        document.getElementById("info").textContent="Clique no grid para atirar!";
+        render();
+    }
+
+    clickCv.onclick=(e)=>{
+        if(gameOver)return;
+        getAudio();
+        const rect=clickCv.getBoundingClientRect();
+        let cx=(e.clientX-rect.left)*(SZ/rect.width);
+        let cy=(e.clientY-rect.top)*(SZ/rect.height);
+        let x=Math.round((cx-SZ/2)/ST);
+        let y=Math.round((SZ/2-cy)/ST);
+
+        if(tiros.some(t=>t.x===x&&t.y===y)){
+            soundDuplicate();
+            document.getElementById("info").textContent=`(${x},${y}) já foi atacado!`;
+            return;
+        }
+
+        soundShot();
+
+        let hit=false,menor=999,msg="";
+        navios.forEach(n=>{
+            if(x>=n.xMin&&x<=n.xMax&&y>=n.yMin&&y<=n.yMax){hit=true;n.revelado=true;}
+            else{
+                let d=Math.min(dist(x,y,n.xMin,n.yMin),dist(x,y,n.xMax,n.yMax),dist(x,y,n.xMin,n.yMax),dist(x,y,n.xMax,n.yMin));
+                if(d<menor)menor=d;
+            }
+        });
+
+        tiros.push({x,y,hit});
+
+        if(hit){
+            acertos++;
+            document.getElementById("acertos").textContent=acertos;
+            let afundouAgora=false;
+            navios.forEach(n=>{
+                if(!n.afundado){
+                    let h=calcHits(n);
+                    let area=(n.xMax-n.xMin+1)*(n.yMax-n.yMin+1);
+                    if(h>=Math.ceil(area*0.4)){n.afundado=true;n.revelado=true;afundouAgora=true;}
+                }
+            });
+            setTimeout(()=>afundouAgora?soundSunk():soundHit(),180);
+            let rest=navios.filter(n=>!n.afundado).length;
+            document.getElementById("navrest").textContent=rest+"/2";
+            if(rest===0){
+                gameOver=true;render();
+                setTimeout(soundVictory,300);
+                showOverlay("🏆 Vitória! Todos os navios afundados!");
+                return;
+            }
+            msg=afundouAgora?"Navio afundado!":"Acerto!";
+        } else {
+            setTimeout(soundMiss,180);
+            vida--;
+            document.getElementById("vida").textContent=vida;
+            if(vida<=0){
+                navios.forEach(n=>n.revelado=true);
+                gameOver=true;render();
+                setTimeout(soundDefeat,200);
+                showOverlay("💀 Derrota! Sem vidas.");
+                return;
+            }
+            if(menor<=2)msg="Muito perto!";
+            else if(menor<=5)msg="Perto.";
+            else msg="Longe.";
+        }
+
+        document.getElementById("info").textContent=
+            `${document.getElementById("nome").value||"Jogador"} atacou (${x},${y}) — ${hit?msg:msg}`;
+        render();
+    };
+
+    iniciar();
+</script>
+</body>
+</html>
